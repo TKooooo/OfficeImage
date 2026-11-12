@@ -59,6 +59,15 @@ if errorlevel 1 goto failed
 "%CSC%" /nologo /target:exe /platform:anycpu /codepage:65001 %REF% /out:"%OUT%\xldiag.exe" "%~dp0xldiag.cs"
 if errorlevel 1 goto failed
 
+"%CSC%" /nologo /target:exe /platform:anycpu /codepage:65001 %REF% /out:"%OUT%\imgdiag.exe" "%~dp0imgdiag.cs"
+if errorlevel 1 goto failed
+
+"%CSC%" /nologo /target:exe /platform:anycpu /codepage:65001 %REF% /out:"%OUT%\wordxml.exe" "%~dp0wordxml.cs"
+if errorlevel 1 goto failed
+
+"%CSC%" /nologo /target:exe /platform:anycpu /codepage:65001 %REF% /out:"%OUT%\wordfloat.exe" "%~dp0wordfloat.cs"
+if errorlevel 1 goto failed
+
 echo BUILD OK  -^> %OUT%
 exit /b 0
 

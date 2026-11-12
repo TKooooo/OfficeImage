@@ -292,6 +292,7 @@ namespace ImageZoomAddin
         public string Name = "";
         public string SheetName = "";
         public int ShapeId;             // 仅 PowerPoint：对应 OOXML 里 p:cNvPr/@id
+        public long WordId;             // 仅 Word 浮动图：对应 OOXML 里 wp:docPr/@id
         public int SlideIndex;          // 仅 PowerPoint
         public string Key = "";         // 用于判断"还是同一张图"
         public Rectangle ScreenRect = Rectangle.Empty;
@@ -472,6 +473,74 @@ namespace ImageZoomAddin
         /// Excel 的图片存在 xl/media/*，通过 xl/drawings/drawingN.xml 里的 cNvPr/@name
         /// 与 Shape.Name 对应，再经 r:embed -> rels -> target 找到真实文件。
         /// </summary>
+        /// <summary>
+        /// 从整篇文档的 Flat OPC 里，按 Float 图的 <c>Shape.ID</c> 取出它的原始图片字节。
+        ///
+        /// 为什么需要这条：Word 的浮动（环绕）图片拿不到"只包含这张图"的 WordOpenXML
+        /// （<c>Shape.Anchor.WordOpenXML</c> 直接报「对象无效」），
+        /// 只能取 <c>ActiveDocument.Content.WordOpenXML</c> 这份全文 XML，再自己定位。
+        ///
+        /// 定位键是 <c>wp:docPr/@id</c>：实测 <c>Shape.ID</c>(790149448) 恒等于它，
+        /// 和 PowerPoint / Excel 是同一个套路。名字在这里不可靠 —— Excel 那边已经验证
+        /// 内置形状名会被宿主翻译，Word 现在不翻译不代表以后不翻译。
+        /// </summary>
+        public static byte[] FromFlatOpcForShape(string flatOpc, long docPrId)
+        {
+            if (string.IsNullOrEmpty(flatOpc) || docPrId <= 0) return null;
+
+            XDocument doc;
+            try { doc = XDocument.Parse(flatOpc); }
+            catch (Exception ex) { Log.Write("浮动图 Flat OPC 解析失败", ex); return null; }
+
+            List<XElement> parts = doc.Descendants().Where(e => e.Name.LocalName == "part").ToList();
+            if (parts.Count == 0) return null;
+
+            List<XElement> imageParts = parts
+                .Where(p => Attr(p, "contentType").StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (imageParts.Count == 0) return null;
+
+            XElement main = parts.FirstOrDefault(p =>
+                Attr(p, "name").EndsWith("/document.xml", StringComparison.OrdinalIgnoreCase));
+            if (main == null) return null;
+
+            string id = docPrId.ToString();
+            XElement pr = main.Descendants().FirstOrDefault(e =>
+                (e.Name.LocalName == "docPr" || e.Name.LocalName == "cNvPr") &&
+                string.Equals(Attr(e, "id"), id, StringComparison.Ordinal));
+            if (pr == null) return null;
+
+            // 普通图片在 wp:inline / wp:anchor 里；文本框里的图片是 wps:wsp，退到父节点再找。
+            XElement scope = pr.Ancestors().FirstOrDefault(a =>
+                a.Name.LocalName == "inline" || a.Name.LocalName == "anchor");
+            if (scope == null) scope = pr.Parent;
+            if (scope == null) return null;
+
+            XElement blip = scope.Descendants().FirstOrDefault(e => e.Name.LocalName == "blip");
+            if (blip == null) return null;
+
+            string rid = Attr(blip, "embed");
+            if (string.IsNullOrEmpty(rid)) rid = Attr(blip, "link");
+            if (string.IsNullOrEmpty(rid)) return null;
+
+            XElement rels = parts.FirstOrDefault(p =>
+            {
+                string n = Attr(p, "name");
+                return n.EndsWith(".rels", StringComparison.OrdinalIgnoreCase) &&
+                       n.IndexOf("document.xml.rels", StringComparison.OrdinalIgnoreCase) >= 0;
+            });
+            if (rels == null) return null;
+
+            string target = FindRelationshipTarget(rels, rid);
+            if (target == null) return null;
+
+            string wanted = NormalizePartName("/word/", target);
+            XElement hitPart = imageParts.FirstOrDefault(p =>
+                string.Equals(Attr(p, "name").TrimStart('/'), wanted.TrimStart('/'),
+                              StringComparison.OrdinalIgnoreCase));
+            return hitPart == null ? null : PartBytes(hitPart);
+        }
+
         public static byte[] FromExcelPackage(string xlsxPath, string shapeName, string sheetName)
         {
             return FromExcelPackage(xlsxPath, 0, shapeName, sheetName);
@@ -2852,6 +2921,10 @@ namespace ImageZoomAddin
                 hit.IsInline = false;
                 hit.Shape = shape;
                 hit.Name = Convert.ToString(shape.Name);
+                // Shape.ID 恒等于包里 wp:docPr/@id（实测 790149448 == 790149448）。
+                // 浮动图没有 WordOpenXML 直接可取的范围，只能靠它在全文 XML 里定位，
+                // 用 ID 而不是 Name —— 名字在别的宿主上已经被证明会被翻译。
+                try { hit.WordId = Convert.ToInt64(shape.ID); } catch { }
                 hit.Key = "W:S:" + hit.Name + ":" + Convert.ToString(shape.Anchor.Start);
                 hit.ScreenRect = GetWordRangeRect(shape.Anchor);
                 return hit;
@@ -4446,6 +4519,22 @@ namespace ImageZoomAddin
                         return new ImagePayload(bytes, "OOXML 原始字节");
                 }
                 catch (Exception ex) { Log.Write("Flat OPC 取图失败，走后备方案", ex); }
+            }
+
+            // 1.5) Word 浮动（环绕）图片：没有"只含这张图"的 WordOpenXML 可用，
+            //      取全文 Flat OPC，按 Shape.ID == wp:docPr/@id 挑出它的那份 media。
+            //      这条没做成之前，浮动图只能掉到剪贴板兜底 —— 拿到的是渲染位图，
+            //      也就是"放大镜放不到原图"的另一种表现。
+            if (hit.Host == "Word" && !hit.IsInline && hit.WordId > 0)
+            {
+                try
+                {
+                    string flat = Convert.ToString(_app.ActiveDocument.Content.WordOpenXML);
+                    byte[] bytes = Ooxml.FromFlatOpcForShape(flat, hit.WordId);
+                    if (bytes != null && bytes.Length > 128)
+                        return new ImagePayload(bytes, "OOXML 浮动图原始字节");
+                }
+                catch (Exception ex) { Log.Write("浮动图 OOXML 取图失败，走后备方案", ex); }
             }
 
             // 2) Excel：解包 xlsx，从 xl/media 取原图（最准确）

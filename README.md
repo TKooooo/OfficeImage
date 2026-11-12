@@ -257,8 +257,9 @@ Excel 的图片（`x:pic`）没有任何可写的几何接口，也没有"把图
 
 ## 五、已知限制
 
-1. **Word 浮动（环绕）图片**：没有公开 API 能直接定位它的图片部件，走的是剪贴板链路。
-   绝大多数情况仍是原图字节；若标题显示"渲染位图"，说明这张图只能拿到渲染分辨率。
+1. **Word 浮动（环绕）图片**：1.0.1 起已能取原图（`ActiveDocument.Content.WordOpenXML` +
+   按 `Shape.ID` 匹配 `wp:docPr/@id`，见坑 21）。仍然失败的情况只剩：形状不在正文主文档里
+   （页眉页脚、文本框内嵌、图形画布里），这时退回剪贴板链路，标题会显示"渲染位图"。
 2. **链接到外部文件的图片**、**OLE 对象**、**Excel 365 的"放置在单元格中"图片**（rich value）不在支持范围。
 3. **Excel / PowerPoint 首次预览会慢一点**：为了取原图要把工作簿/演示文稿另存一份临时副本再解包，
    大文件会慢一些（临时文件用完即删）。PPT 通常比 xlsx 大，感知更明显。
@@ -725,6 +726,22 @@ Excel 那个坑（见坑 13）是"斜率恒为 1.000，必须自己乘 dpi/72 ×
 ---- 第 2/2 张: name='Picture 4' id=5 ----
    来源=xlsx 包内原图  582 bytes  ->  120 x 400 px
 ```
+
+**坑 21：Word 浮动图的 `WordOpenXML` 拿不到"只有这张图"的范围**
+
+嵌入式图片可以 `InlineShape.Range.WordOpenXML`，返回的 Flat OPC 里**只有这一张图**
+（实测两张图时，每个 XML 仍只含 1 个 image 部件、1 个 `r:embed`），所以按 `r:embed` 走就够。
+
+浮动图没这个福气：`Shape.Anchor.WordOpenXML` 直接抛「对象无效」，
+`doc.Range(Anchor.Start, Anchor.End).WordOpenXML` 同样报错。
+只能退一步取 `ActiveDocument.Content.WordOpenXML`（整篇，六万多字符），再自己定位。
+
+定位键还是 ID：实测 `Shape.ID = 790149448` 与包里 `<wp:docPr id="790149448" name="图片 1">`
+完全一致（两张浮动图 1991488444 / 200537575 也一一对应），拿它去 `wp:docPr/@id` 挑，
+再沿 `wp:anchor` → `a:blip/@r:embed` → `document.xml.rels` → `media` 取字节。
+
+做这条之前，浮动图只能掉到剪贴板，隐藏运行的 Word 里连剪贴板都失败（`Extract = null`），
+用户看到的就是"点放大镜没反应"或"放不到原图"。
 
 
 ### 其他常见问题
