@@ -56,6 +56,9 @@ if errorlevel 1 goto failed
 "%CSC%" /nologo /target:exe /platform:anycpu /codepage:65001 %REF% /r:System.Windows.Forms.dll /out:"%OUT%\uicheck.exe" "%~dp0uicheck.cs"
 if errorlevel 1 goto failed
 
+"%CSC%" /nologo /target:exe /platform:anycpu /codepage:65001 %REF% /out:"%OUT%\xldiag.exe" "%~dp0xldiag.cs"
+if errorlevel 1 goto failed
+
 echo BUILD OK  -^> %OUT%
 exit /b 0
 

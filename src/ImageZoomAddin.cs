@@ -35,10 +35,10 @@ using System.Xml.Linq;
 // 而 install.bat 若按 1.0.0.0 注册，mscoree 会以 0x80070002(找不到指定文件) 失败，
 // Office 会因此判定加载失败并把 LoadBehavior 降级为 2（静默禁用）。
 [assembly: AssemblyTitle("ImageZoomAddin")]
-[assembly: AssemblyDescription("WPS-like picture magnifier preview add-in for Word and Excel")]
+[assembly: AssemblyDescription("WPS-like picture magnifier preview add-in for Word, Excel and PowerPoint")]
 [assembly: AssemblyProduct("ImageZoomAddin")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace ImageZoomAddin
 {
@@ -474,6 +474,23 @@ namespace ImageZoomAddin
         /// </summary>
         public static byte[] FromExcelPackage(string xlsxPath, string shapeName, string sheetName)
         {
+            return FromExcelPackage(xlsxPath, 0, shapeName, sheetName);
+        }
+
+        /// <summary>
+        /// 从 .xlsx 包里取某个形状的原始图片字节。
+        ///
+        /// **定位优先用 Shape.Id，名字只当兜底** —— 这不是为了稳，是必须的：
+        /// Excel 会把内置形状名做本地化。实测一个由 WPS 生成的文件，
+        /// 包里写的是 <c>&lt;xdr:cNvPr id="3" name="图片 2"&gt;</c>，
+        /// 而 Excel 通过 COM 读出来的 <c>Shape.Name</c> 是 <c>"Picture 2"</c>（英文）。
+        /// 只按名字匹配会 100% 落空，然后掉到剪贴板兜底 —— 拿到的是**渲染位图**
+        /// （就是工作表里显示的那 63×72 像素），于是"放大镜看不到原图"。
+        ///
+        /// <c>Shape.Id</c> 恒等于 <c>cNvPr/@id</c>（实测 3 == 3），不受语言影响。
+        /// </summary>
+        public static byte[] FromExcelPackage(string xlsxPath, int shapeId, string shapeName, string sheetName)
+        {
             if (!File.Exists(xlsxPath)) return null;
 
             using (ZipArchive zip = ZipFile.OpenRead(xlsxPath))
@@ -499,7 +516,8 @@ namespace ImageZoomAddin
                     string xml = ReadText(drawing);
                     if (xml == null) continue;
 
-                    string rid = FindEmbedForShape(xml, shapeName);
+                    string rid = shapeId > 0 ? FindEmbedForShapeId(xml, shapeId) : null;
+                    if (rid == null) rid = FindEmbedForShape(xml, shapeName);
                     if (rid == null) continue;
 
                     string relsPath = "xl/drawings/_rels/" + Path.GetFileName(drawing.FullName) + ".rels";
@@ -594,7 +612,11 @@ namespace ImageZoomAddin
             return null;
         }
 
-        /// <summary>在 slide xml 里按 cNvPr/@id 找到那个形状，返回它 a:blip 的 r:embed。</summary>
+        /// <summary>
+        /// 按 cNvPr/@id 找到那个形状，返回它 a:blip 的 r:embed。
+        /// PowerPoint（p:pic / p:sp）和 Excel（xdr:pic / xdr:sp）共用 —— 两者都只认 LocalName，
+        /// 而 cNvPr 的 id 属性名也是共用的。
+        /// </summary>
         private static string FindEmbedForShapeId(string slideXml, int shapeId)
         {
             if (string.IsNullOrEmpty(slideXml)) return null;
@@ -2865,6 +2887,7 @@ namespace ImageZoomAddin
             hit.IsShapeImage = isShapeImage;
             hit.Shape = shape;
             hit.Name = Convert.ToString(shape.Name);
+            try { hit.ShapeId = Convert.ToInt32(shape.Id); } catch { }
             try { hit.SheetName = Convert.ToString(_app.ActiveSheet.Name); }
             catch { hit.SheetName = ""; }
             hit.Key = "E:" + hit.SheetName + ":" + hit.Name;
@@ -4503,7 +4526,7 @@ namespace ImageZoomAddin
             {
                 wb.SaveCopyAs(temp);
                 if (!File.Exists(temp)) return null;
-                return Ooxml.FromExcelPackage(temp, hit.Name, hit.SheetName);
+                return Ooxml.FromExcelPackage(temp, hit.ShapeId, hit.Name, hit.SheetName);
             }
             finally
             {

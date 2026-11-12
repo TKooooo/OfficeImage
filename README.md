@@ -305,7 +305,7 @@ Excel 的图片（`x:pic`）没有任何可写的几何接口，也没有"把图
 | 有 `OnConnection` 但没有 `diag#` | 加载项进来了，但 200ms 定时轮询没跑起来 | 把日志发我，需要换触发机制 |
 | 有 `diag# ... Selection.Type=1` | 轮询正常，但当前选中的不是图片 | Word 应为 7（内嵌图）/ 8（浮动图）；PowerPoint 应为 2（`ppSelectionShapes`） |
 
-### 踩过的坑（已修，共十九处）
+### 踩过的坑（已修，共二十处）
 
 **坑 1：程序集版本号不匹配**
 
@@ -701,6 +701,30 @@ Excel 那个坑（见坑 13）是"斜率恒为 1.000，必须自己乘 dpi/72 ×
 修法：拿到 shape 之后核对 `shape.Parent.SlideID == ActiveWindow.View.Slide.SlideID`，
 不一致就当没选中。注意 `DocumentWindow` **没有 `HWND` 属性**（类型库里确认过），
 录制宏或探针里想拿窗口句柄只能走 `Process.MainWindowHandle`。
+
+**坑 20：Excel 的 `Shape.Name` 会被翻译，按名字到包里找图必然落空**
+
+一个由 WPS 生成的 xlsx，包里写的是 `<xdr:cNvPr id="3" name="图片 2">`，
+但 Excel 通过 COM 读出来的 `Shape.Name` 是 **`Picture 2`**（英文）。
+
+原因是 Excel 对**内置形状名做了本地化**——它认为 `图片 2` 就是"第 2 张图片"的通用名，
+于是按自己界面语言返回。诡异之处在于：**即使用 Excel 打开再另存一遍，包里写的仍然是 `图片 2`**，
+翻译只发生在 API 层，落盘的永远是原样。所以这不是"文件不规范"，是无解的。
+
+后果很隐蔽：名字匹配不到 → `ExtractFromExcelPackage` 返回 null → 掉到剪贴板兜底 →
+拿到的是**渲染位图**（工作表里显示的那 63×72 像素），于是"放大镜看不到原图"，
+而 WPS 自己的放大功能正常（它直接读包）。
+
+修法：**一律按 `Shape.Id` 匹配 `cNvPr/@id`**（实测恒等：`Shape.Id=3` ↔ `id="3"`，
+两张图时 3/5 也一一对应），名字只作兜底。
+探针 `tools/xldiag.cs` 专门验这条，输出形如：
+
+```
+---- 第 1/2 张: name='Picture 2' id=3 ----
+   来源=xlsx 包内原图  490 bytes  ->  300 x 200 px
+---- 第 2/2 张: name='Picture 4' id=5 ----
+   来源=xlsx 包内原图  582 bytes  ->  120 x 400 px
+```
 
 
 ### 其他常见问题
